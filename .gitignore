@@ -1,0 +1,6 @@
+.idea/
+*.o
+*.so
+*.sh
+samples/
+doc_parts.txt
