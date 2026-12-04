@@ -50,6 +50,9 @@ PG_FUNCTION_INFO_V1(dwen_terminate_task);
 
 int	max_dwen_workers = 1;
 int dwen_active_execution_workers_count = 1;
+bool dwen_guc_timer_minute_active;
+bool dwen_guc_timer_hour_active;
+bool dwen_guc_timer_day_active;
 
 char *dwen_database = NULL;
 char *dwen_role = NULL;
@@ -105,7 +108,7 @@ dwen_shmem_startup(void)
                                    &found);
     if(!found) {
         dwen_engine_state->lock = &(GetNamedLWLockTranche("DWEnEngineStateType"))->lock;
-        dwen_engine_state->PrevMinutes = 0;
+        dwen_engine_state->timer_minute_previous = 0;
         dwen_engine_state->error_log = false;
         dwen_engine_state->error_task = false;
         dwen_engine_state->engine_active = false;
@@ -131,25 +134,25 @@ void _PG_init(void)
     shmem_request_hook = dwen_shmem_request;
 
     prev_shmem_startup_hook = shmem_startup_hook;
-    shmem_startup_hook = dwen_shmem_startup;    
-    
+    shmem_startup_hook = dwen_shmem_startup;
+
     DefineCustomStringVariable("dwen.database",
-                                                       "Database to connect to.",
-                                                       NULL,
-                                                       &dwen_database,
-                                                       "undefined_database",
-                                                       PGC_SIGHUP,
-                                                       0,
-                                                       NULL, NULL, NULL);
+                               "Database to connect to.",
+                               NULL,
+                               &dwen_database,
+                               "undefined_database",
+                               PGC_POSTMASTER,
+                               0,
+                               NULL, NULL, NULL);
 
     DefineCustomStringVariable("dwen.role",
-                                                       "Role to connect with.",
-                                                       NULL,
-                                                       &dwen_role,
-                                                       "undefined_role",
-                                                       PGC_SIGHUP,
-                                                       0,
-                                                       NULL, NULL, NULL);
+                               "Role to connect with.",
+                               NULL,
+                               &dwen_role,
+                               "undefined_role",
+                               PGC_POSTMASTER,
+                               0,
+                               NULL, NULL, NULL);
 
     DefineCustomIntVariable("dwen.max_execution_workers",
                             "Maximum active DWEn workers (parallel task executing)",
@@ -158,13 +161,57 @@ void _PG_init(void)
                             1,
                             1,
                             DWEN_MAX_WORKERS,
-                            PGC_SIGHUP,
+                            PGC_SIGHUP, //// Подумать
                             0,
                             NULL,
                             NULL,
                             NULL);
 
+    DefineCustomBoolVariable("dwen.timer_minute_active",
+                             "Run the dwen.timer_minute procedure every minute",
+                             NULL,
+                             &dwen_guc_timer_minute_active,
+                             false,
+                             PGC_SIGHUP,
+                             0,
+                             NULL,
+                             NULL,
+                             NULL);
 
+    DefineCustomBoolVariable("dwen.timer_hour_active",
+                         "Run the dwen.timer_minute procedure every minute",
+                         NULL,
+                         &dwen_guc_timer_hour_active,
+                         false,
+                         PGC_SIGHUP,
+                         0,
+                         NULL,
+                         NULL,
+                         NULL);
+
+    DefineCustomBoolVariable("dwen.timer_day_active",
+                             "Run the dwen.timer_minute procedure every minute",
+                             NULL,
+                             &dwen_guc_timer_day_active,
+                             false,
+                             PGC_SIGHUP,
+                             0,
+                             NULL,
+                             NULL,
+                             NULL);
+
+/*
+ *     const char *name,
+    const char *short_desc,
+    const char *long_desc,
+    bool *valueAddr,
+    bool bootValue,
+    GucContext context,
+    int flags,
+    GucBoolCheckHook check_hook,
+    GucBoolAssignHook assign_hook,
+    GucShowHook show_hook
+ */
     dwen_active_execution_workers_count = max_dwen_workers;
     // elog(LOG, "DWEn _PG_init>>  max_dwen_workers = %d",max_dwen_workers);
     // ereport(NOTICE,

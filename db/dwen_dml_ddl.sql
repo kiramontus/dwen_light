@@ -184,3 +184,81 @@ $$
     END;
 
 $$ LANGUAGE plpgsql;
+
+
+-----------------------------------------------------------------------------------------------------------------------
+-- DWEN Task start procedure
+------------------------------------------------------------------------------------------------------------------------
+
+DROP PROCEDURE dwen.timer_minute;
+CREATE OR REPLACE PROCEDURE dwen.timer_minute(
+) AS
+$$
+BEGIN
+
+    INSERT INTO
+        dwen.task
+    (status, execute_string, timeout_minutes)
+    VALUES
+        ('READY',
+         'call dwen.dev_test_proc2(p_task_id := #task_id#)',
+         3);
+
+    CALL dwen.log_event(p_event_type := 'TRACE',
+                        p_event_text := 'dwen.timer_minute tick-tock',
+                        p_task_id := 0,
+                        p_errcode := '00000');
+
+
+EXCEPTION
+    WHEN OTHERS THEN CALL dwen.log_event(p_event_type := 'SYS_ERR',
+                                         p_event_text := 'dwen.timer_minute raised an error: ' || sqlerrm,
+                                         p_task_id := 0,
+                                         p_errcode := sqlstate);
+END;
+
+$$ LANGUAGE plpgsql;
+
+
+DROP PROCEDURE dwen.timer_hour;
+CREATE OR REPLACE PROCEDURE dwen.timer_hour(
+) AS
+$$
+BEGIN
+
+    CALL dwen.log_event(p_event_type := 'TRACE',
+                        p_event_text := 'dwen.timer_hour tick-tock',
+                        p_task_id := 0,
+                        p_errcode := '00000');
+
+
+EXCEPTION
+    WHEN OTHERS THEN CALL dwen.log_event(p_event_type := 'SYS_ERR',
+                                         p_event_text := 'dwen.timer_hour raised an error: ' || sqlerrm,
+                                         p_task_id := 0,
+                                         p_errcode := sqlstate);
+END;
+
+$$ LANGUAGE plpgsql;
+
+
+DROP PROCEDURE dwen.timer_day;
+CREATE OR REPLACE PROCEDURE dwen.timer_day(
+) AS
+$$
+BEGIN
+
+    CALL dwen.log_event(p_event_type := 'TRACE',
+                        p_event_text := 'dwen.timer_day tick-tock',
+                        p_task_id := 0,
+                        p_errcode := '00000');
+
+
+EXCEPTION
+    WHEN OTHERS THEN CALL dwen.log_event(p_event_type := 'SYS_ERR',
+                                         p_event_text := 'dwen.timer_day raised an error: ' || sqlerrm,
+                                         p_task_id := 0,
+                                         p_errcode := sqlstate);
+END;
+
+$$ LANGUAGE plpgsql;

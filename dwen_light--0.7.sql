@@ -90,7 +90,7 @@ CREATE TABLE dwen.log
 
 ALTER TABLE dwen.log
     ADD CONSTRAINT dwen_log_type
-        CHECK ( type IN ('SYS_LOG', 'SYS_ERR', 'ERROR', 'WARNING', 'LOG', 'TRACE'));
+        CHECK ( type IN ('SYS_LOG', 'SYS_ERR', 'ERROR', 'WARNING', 'INFO', 'TRACE'));
 
 CREATE OR REPLACE PROCEDURE dwen.log_event(
     IN p_event_type varchar(10),

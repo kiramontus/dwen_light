@@ -66,15 +66,16 @@ extern DWEnWorkers * WorkersArr;
 typedef struct
 {
 	LWLock	   *lock;
-	int			PrevMinutes;
-	bool		TickTimers;
+	int			timer_minute_previous;
+	bool		timer_minute_tick;
+    int         timer_hour_previous;
+    bool        timer_hour_tick;
     bool		error_task;
     bool		error_update_status;
     bool		error_log;
     bool        engine_active;
     bool        volatile engine_terminated;
     pid_t       pid;
-   // ProcNumber EngineProcNumber // STOP HERE
 }			DWEnEngineStateType;
 
 extern DWEnEngineStateType * dwen_engine_state;

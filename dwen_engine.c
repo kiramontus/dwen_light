@@ -53,6 +53,7 @@ static void set_task_status(uint32_t task_id, uint8_t task_status);
 static void launch_executor_worker(int index);
 static bool dwen_startup_active();
 static void dwen_terminate_executor_workers(bool update_task_status_to_ready);
+static void execute_timer_procedure(uint8_t timer_proc_type);
 
 static void dwen_worker_engine_sigterm_handler(SIGNAL_ARGS)
 {
@@ -173,8 +174,10 @@ void dwen_worker_engine(Datum main_arg)
     time_t now = time(NULL);
     struct tm *local = localtime(&now);
     LWLockAcquire(dwen_engine_state->lock, LW_EXCLUSIVE);
-    dwen_engine_state->PrevMinutes = local->tm_min;
-    dwen_engine_state->TickTimers = false;
+    dwen_engine_state->timer_minute_previous = local->tm_min;
+    dwen_engine_state->timer_hour_previous = local->tm_hour;
+    dwen_engine_state->timer_minute_tick = false;
+    dwen_engine_state->timer_hour_tick = false;
     dwen_engine_state->engine_active = true;
     dwen_engine_state->pid = MyProcPid;
     dwen_engine_state->engine_terminated = false;
@@ -222,12 +225,32 @@ void dwen_worker_engine(Datum main_arg)
             local = localtime(&now);
 
             LWLockAcquire(dwen_engine_state->lock, LW_EXCLUSIVE);
-            if (dwen_engine_state->PrevMinutes != local->tm_min)
+            if (dwen_engine_state->timer_minute_previous != local->tm_min)
             {
-                dwen_engine_state->PrevMinutes = local->tm_min;
-                dwen_engine_state->TickTimers = true;
+                dwen_engine_state->timer_minute_previous = local->tm_min;
+                dwen_engine_state->timer_minute_tick = true;
             }
+            if (dwen_engine_state->timer_hour_previous != local->tm_hour)
+            {
+                dwen_engine_state->timer_hour_previous = local->tm_hour;
+                dwen_engine_state->timer_hour_tick = true;
+            }
+
             LWLockRelease(dwen_engine_state->lock);
+
+            // Запускаем тикающие процедуры
+            if (dwen_engine_state->timer_minute_tick == true
+                && dwen_guc_timer_minute_active == true) // щелкнул минутный таймер
+                execute_timer_procedure(DWEN_TIMER_PROC_MINUTE);
+
+            if (dwen_engine_state->timer_hour_tick == true
+                && dwen_guc_timer_hour_active == true) // щелкнул часовой таймер
+                execute_timer_procedure(DWEN_TIMER_PROC_HOUR);
+
+            if (dwen_engine_state->timer_hour_tick == true
+                && dwen_engine_state->timer_hour_previous == 0
+                && dwen_guc_timer_day_active == true) // щелкнул часовой таймер и перешли через 00:00
+                    execute_timer_procedure(DWEN_TIMER_PROC_DAY);
 
             // Для будущей версии: Вызов процедуры обновления условий запуска по времени будет выполняться отсюда
 
@@ -323,7 +346,7 @@ void dwen_worker_engine(Datum main_arg)
                         LWLockRelease(WorkersArr->lock);
                     }
                     else if (worker_task_status == DWEN_WORKER_TASK_STATUS_EXECUTION // поток выполняется
-                        && dwen_engine_state->TickTimers == true // щелкнул таймер
+                        && dwen_engine_state->timer_minute_tick == true // щелкнул таймер
                         && worker_timeout_treshhold > 0) // и для задачи установлен таймаут
                     {
                         bool task_timeout = false;
@@ -460,7 +483,9 @@ void dwen_worker_engine(Datum main_arg)
                 //     dwen_log_event(DWEN_LOG_TRACE, "DataWarehouse engine suspended", 0,"00000");   //// 00000 ?
                 // }
             }
-            dwen_engine_state->TickTimers = false; // Сброс флага минутного таймера
+
+            dwen_engine_state->timer_minute_tick = false; // Сброс флага минутного таймера
+            dwen_engine_state->timer_hour_tick = false; // Сброс флага часового таймера
         }
         else // Вызвана команда заврешения процесса управляющего воркера  / dwen_worker_engine_sigterm = true
         {
@@ -1063,4 +1088,113 @@ static void dwen_terminate_executor_workers(bool update_task_status_to_ready)
             }
         }
     }
+}
+
+
+static const char timer_proc_minute_txt[] = "CALL dwen.timer_minute()";
+static const char timer_proc_hour_txt[] = "CALL dwen.timer_hour()";
+static const char timer_proc_day_txt[] = "CALL dwen.timer_day()";
+
+
+
+static void execute_timer_procedure(uint8_t timer_proc_type)
+{
+    const char* timer_proc_txt;
+
+    int ret;
+
+
+    switch (timer_proc_type)
+    {
+        case DWEN_TIMER_PROC_MINUTE:
+            timer_proc_txt = timer_proc_minute_txt;
+            break;
+
+        case DWEN_TIMER_PROC_HOUR:
+            timer_proc_txt = timer_proc_hour_txt;
+            break;
+
+        case DWEN_TIMER_PROC_DAY:
+            timer_proc_txt = timer_proc_day_txt;
+            break;
+    }
+
+    MemoryContext work_context;
+
+    if (extra_memory_context_engine == NULL)
+        extra_memory_context_engine = AllocSetContextCreate(TopMemoryContext,
+                                                            "DWEn engine worker context",
+                                                            ALLOCSET_DEFAULT_SIZES);
+
+    MemoryContextReset(extra_memory_context_engine);
+    work_context = MemoryContextSwitchTo(extra_memory_context_engine);
+    SetCurrentStatementStartTimestamp();
+    StartTransactionCommand();
+    SPI_connect();
+    PushActiveSnapshot(GetTransactionSnapshot());
+
+    PG_TRY();
+        {
+            //debug_query_string = query.data;
+            pgstat_report_activity(STATE_RUNNING, query.data);
+            ret = SPI_exec(timer_proc_txt, 0);
+            SPI_finish();
+            PopActiveSnapshot();
+
+            if (ret >0 ) // Нет ошибки SPI
+            {
+                CommitTransactionCommand();
+                pgstat_report_activity(STATE_IDLE, NULL);
+            }
+            else
+            {
+                AbortCurrentTransaction();
+
+                ereport(WARNING,
+                        errmsg("DWEn.en>> ERROR: Unexpected error: engine worker SPI_execute returned %d", ret),
+                        errhint("Try restarting PostgreSQL")
+                        );
+
+                // todo Добавить внутреннй тип ошибки в лог DWEN и передавать ее туда
+                resetStringInfo(&log_message);
+                appendStringInfo(&log_message, "Unexpected error: engine worker SPI_execute returned %d", ret);
+                dwen_log_event(DWEN_LOG_SYS_ERR, log_message.data, 0,"00000"); //// 00000?
+                dwen_log_event(DWEN_LOG_SYS_ERR, "Try restarting PostgreSQL", 0,"00000"); /// 000000 ???
+            }
+        }
+    PG_CATCH();
+        {
+            ErrorData* error_data;
+            // elog(LOG, "DWEn ENG >>> 0005555");
+            MemoryContextSwitchTo(extra_memory_context_engine);
+
+            error_data = CopyErrorData();
+
+            FlushErrorState();
+            LWLockReleaseAll();
+            AbortCurrentTransaction();
+            MemoryContextSwitchTo(extra_memory_context_engine);
+
+            LWLockAcquire(dwen_engine_state->lock, LW_EXCLUSIVE);
+            dwen_engine_state->engine_active = false;
+            LWLockRelease(dwen_engine_state->lock);
+
+            resetStringInfo(&log_message);
+            appendStringInfo(&log_message, "%s raised an error: %s", timer_proc_txt, error_data->message);
+            dwen_log_event(DWEN_LOG_SYS_ERR, log_message.data, 0,unpack_sql_state(error_data->sqlerrcode));
+
+            debug_query_string = query.data;
+            ereport(WARNING,
+                    errcode(error_data->sqlerrcode),
+                    errmsg("DWEn.ew>> %s raised an ERROR: %s %s", timer_proc_txt, unpack_sql_state(error_data->sqlerrcode), error_data->message));
+            debug_query_string = NULL;
+
+            FreeErrorData(error_data);
+            pgstat_report_activity(STATE_IDLE, NULL);
+        }
+    PG_END_TRY();
+
+    MemoryContextSwitchTo(work_context);
+    MemoryContextReset(extra_memory_context_engine);
+    debug_query_string = NULL;
 }

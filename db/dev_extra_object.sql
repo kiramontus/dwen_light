@@ -54,7 +54,7 @@ $$
 
     BEGIN
 
-        call dwen.dev_test_proc();
+        call dwen.dev_test_proc2(p_task_id :=  0);
     END;
 
 $$ LANGUAGE plpgsql;
