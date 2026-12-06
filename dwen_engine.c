@@ -687,7 +687,8 @@ static void set_task_status(uint32_t task_id, uint8_t task_status)
     const char* new_status_txt;
 
     int ret;
-
+    int tud = 0;
+    bool spi_err = false;
 
     switch (task_status)
     {
@@ -757,17 +758,54 @@ static void set_task_status(uint32_t task_id, uint8_t task_status)
             //debug_query_string = query.data;
             pgstat_report_activity(STATE_RUNNING, query.data);
             ret = SPI_exec(query.data, 0);
-            SPI_finish();
-            PopActiveSnapshot();
+
 
             if (ret >0 ) // Нет ошибки SPI
             {
+                if (task_status == DWEN_TASK_STATUS_DONE)
+                {
+                    resetStringInfo(&query);
+                    appendStringInfo(&query,
+                    "update dwen.task set status = 'READY' WHERE status = 'WAIT_TASK' and ready_after_task_done = %d",
+                                     task_id
+                                     );
+                    ret = SPI_exec(query.data, 0);
+
+                    if (ret >0 ) // нет ошибки SPI
+                    {
+                        tud = (int)SPI_processed;
+                    }
+                    else
+                    {
+                        tud = 0;
+                        spi_err = true;
+                    }
+
+                }
+            }
+            else
+            {
+                spi_err = true;
+            }
+
+            SPI_finish();
+            PopActiveSnapshot();
+
+            if (!spi_err)
+            {
                 CommitTransactionCommand();
                 pgstat_report_activity(STATE_IDLE, NULL);
+                if (  tud> 0)
+                {
+                    resetStringInfo(&log_message);
+                    appendStringInfo(&log_message, "Changed status from WAIT_TASK to READY for %d task(s)", tud);
+                    dwen_log_event(DWEN_LOG_SYS_LOG, log_message.data, task_id,"00000");
+                }
             }
             else
             {
                 AbortCurrentTransaction();
+                pgstat_report_activity(STATE_IDLE, NULL);
 
                 LWLockAcquire(dwen_engine_state->lock, LW_EXCLUSIVE);
                 dwen_engine_state->engine_terminated = true;

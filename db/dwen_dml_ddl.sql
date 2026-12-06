@@ -1,10 +1,11 @@
 DO
 $$
     BEGIN
-        IF NOT EXISTS (
-            SELECT FROM pg_catalog.pg_roles
-            WHERE rolname = 'dwen'
-        ) THEN
+        IF NOT EXISTS (SELECT
+        FROM
+            pg_catalog.pg_roles
+        WHERE
+            rolname = 'dwen') THEN
             CREATE ROLE dwen;
         END IF;
     END
@@ -17,23 +18,70 @@ ALTER SCHEMA dwen OWNER TO dwen;
 
 DROP SCHEMA dwen CASCADE;
 
+DROP SEQUENCE IF EXISTS dwen_task_id;
+CREATE SEQUENCE dwen_task_id;
+
 DROP TABLE IF EXISTS dwen.task;
 CREATE TABLE dwen.task
 (
-    id              INTEGER GENERATED ALWAYS AS IDENTITY NOT NULL,
-    status          VARCHAR(10)                          NOT NULL,
-    execute_string  TEXT                                 NULL,
-    started_at      TIMESTAMPTZ                          NULL,
-    finished_at     TIMESTAMPTZ                          NULL,
-    timeout_minutes INT                                  NOT NULL DEFAULT 60,
-    created_at      TIMESTAMPTZ                          NOT NULL DEFAULT CURRENT_TIMESTAMP
+    id                    INTEGER     NOT NULL DEFAULT NEXTVAL('dwen_task_id'::REGCLASS),
+    status                VARCHAR(10) NOT NULL,
+    execute_string        TEXT        NULL,
+    started_at            TIMESTAMPTZ NULL,
+    finished_at           TIMESTAMPTZ NULL,
+    timeout_minutes       INT         NOT NULL DEFAULT 60,
+    ready_after_task_done INT         NULL,
+    created_at            TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
---run_timestamp  timestamp                            null,
+ALTER TABLE dwen.task
+    ADD CONSTRAINT pk_task_id PRIMARY KEY (id);
+
+ALTER TABLE dwen.task
+    ADD CONSTRAINT dwen_task_self_reference_protection
+        CHECK (coalesce(ready_after_task_done,-1) <> id);
 
 ALTER TABLE dwen.task
     ADD CONSTRAINT dwen_task_timeout_minutes_nn
         CHECK ( timeout_minutes >= 0 );
+
+--
+ALTER TABLE dwen.task
+    ADD COLUMN ready_after_task_done INT NULL;
+
+ALTER TABLE dwen.task
+    ADD COLUMN ready_after_timestamptz TIMESTAMPTZ NULL;
+--
+DROP FUNCTION dwen.new_task;
+CREATE OR REPLACE FUNCTION dwen.new_task(
+    IN p_task_status VARCHAR(10),
+    IN p_execute_string TEXT,
+    IN p_timeout_minutes INTEGER DEFAULT 60,
+    IN p_ready_after_task INTEGER DEFAULT NULL)
+    RETURNS INTEGER AS
+$$
+DECLARE
+    v_new_task_id INTEGER;
+BEGIN
+    v_new_task_id := NEXTVAL('dwen_task_id'::REGCLASS);
+
+    INSERT INTO
+        dwen.task2(id,
+                   status,
+                   execute_string,
+                   timeout_minutes,
+                   ready_after_task_done)
+    VALUES
+        (v_new_task_id,
+         p_task_status,
+         p_execute_string,
+         p_timeout_minutes,
+         p_ready_after_task);
+
+    RETURN v_new_task_id;
+END;
+$$ LANGUAGE plpgsql;
+
 
 
 DROP TABLE IF EXISTS dwen.log;
@@ -89,11 +137,11 @@ DECLARE
     v_sql TEXT;
 BEGIN
     SELECT execute_string INTO v_sql FROM dwen.task WHERE id = p_task_id;
-    v_sql := REPLACE(v_sql, '#task_id#', p_task_id::text);
+    v_sql := REPLACE(v_sql, '#task_id#', p_task_id::TEXT);
     EXECUTE v_sql;
 
     error := FALSE;
-   -- error := null;
+    -- error := null;
 
 EXCEPTION
     WHEN OTHERS THEN CALL dwen.log_event(p_event_type := 'ERROR',
@@ -106,17 +154,18 @@ END;
 
 $$ LANGUAGE plpgsql;
 
-DO $$
+DO
+$$
     DECLARE
-        v_sql TEXT;
-    p_task_id int;
+        v_sql     TEXT;
+        p_task_id INT;
     BEGIN
         p_task_id = 4;
         SELECT execute_string INTO v_sql FROM dwen.task WHERE id = 136;
         v_sql := REPLACE(v_sql, '#task_id#', p_task_id);
-        raise notice '%', v_sql;
+        RAISE NOTICE '%', v_sql;
     END;
-    $$;
+$$;
 ------------------------------------------------------------------------------------------------------------------------
 -- DWEN Startup procedure
 ------------------------------------------------------------------------------------------------------------------------
@@ -131,12 +180,12 @@ DECLARE
                          id,
                          status,
                          started_at
-                     FROM
-                         dwen.task
-                     WHERE
-                         status = 'RUN'
-                     ORDER BY
-                         id);
+    FROM
+        dwen.task
+    WHERE
+        status = 'RUN'
+    ORDER BY
+        id);
 BEGIN
     IF EXISTS (SELECT 1 FROM dwen.task WHERE status = 'RUN')
     THEN
@@ -154,13 +203,13 @@ BEGIN
                                     ': status changed from RUN to READY',
                                 p_task_id := v_rec.id,
                                 p_errcode := '00000');
-               UPDATE dwen.task set status = 'READY' WHERE id = v_rec.id;
+            UPDATE dwen.task SET status = 'READY' WHERE id = v_rec.id;
         END LOOP;
 
     p_suspend_engine := FALSE;
 
 
--- EXCEPTION
+    -- EXCEPTION
 /*  Не добавляйте блок exception.
     Если произошла ошибка выполнения - она отлавливается внутри engine worker и завершает работу всего расширения.
     При такой ошибке исправьте эту процедуру и перезапустите PostgreSQL
@@ -196,13 +245,13 @@ CREATE OR REPLACE PROCEDURE dwen.timer_minute(
 $$
 BEGIN
 
-    INSERT INTO
-        dwen.task
-    (status, execute_string, timeout_minutes)
-    VALUES
-        ('READY',
-         'call dwen.dev_test_proc2(p_task_id := #task_id#)',
-         3);
+    --     INSERT INTO
+--         dwen.task
+--     (status, execute_string, timeout_minutes)
+--     VALUES
+--         ('READY',
+--          'call dwen.dev_test_proc2(p_task_id := #task_id#)',
+--          3);
 
     CALL dwen.log_event(p_event_type := 'TRACE',
                         p_event_text := 'dwen.timer_minute tick-tock',

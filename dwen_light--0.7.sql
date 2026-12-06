@@ -4,10 +4,11 @@
 DO
 $$
     BEGIN
-        IF NOT EXISTS (
-            SELECT FROM pg_catalog.pg_roles
-            WHERE rolname = 'dwen'
-        ) THEN
+        IF NOT EXISTS (SELECT
+        FROM
+            pg_catalog.pg_roles
+        WHERE
+            rolname = 'dwen') THEN
             CREATE ROLE dwen;
         END IF;
     END
@@ -27,37 +28,74 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA dwen
 ALTER DEFAULT PRIVILEGES IN SCHEMA dwen
     GRANT ALL PRIVILEGES ON TYPES TO dwen;
 
-DROP TABLE IF EXISTS dwen.task;
+CREATE SEQUENCE dwen_task_id;
+
 CREATE TABLE dwen.task
 (
-    id              INTEGER GENERATED ALWAYS AS IDENTITY NOT NULL,
-    status          VARCHAR(10)                          NOT NULL,
-    execute_string  TEXT                                 NULL,
-    started_at      TIMESTAMPTZ                          NULL,
-    finished_at     TIMESTAMPTZ                          NULL,
-    timeout_minutes INT                                  NOT NULL DEFAULT 60,
-    created_at      TIMESTAMPTZ                          NOT NULL DEFAULT CURRENT_TIMESTAMP
+    id                    INTEGER     NOT NULL DEFAULT NEXTVAL('dwen_task_id'::REGCLASS),
+    status                VARCHAR(10) NOT NULL,
+    execute_string        TEXT        NULL,
+    started_at            TIMESTAMPTZ NULL,
+    finished_at           TIMESTAMPTZ NULL,
+    timeout_minutes       INT         NOT NULL DEFAULT 60,
+    ready_after_task_done INT         NULL,
+    created_at            TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+
+ALTER TABLE dwen.task
+    ADD CONSTRAINT pk_task_id PRIMARY KEY (id);
+
+ALTER TABLE dwen.task
+    ADD CONSTRAINT fk_task_ready_after_task_done FOREIGN KEY (ready_after_task_done)
+        REFERENCES dwen.task(id);
+
+ALTER TABLE dwen.task
+    ADD CONSTRAINT dwen_task_self_reference_protection
+        CHECK (coalesce(ready_after_task_done,-1) <> id);
 
 ALTER TABLE dwen.task
     ADD CONSTRAINT dwen_task_timeout_minutes_nn
         CHECK ( timeout_minutes >= 0 );
 
 
-DROP PROCEDURE IF EXISTS dwen.task_execute_string(
-    IN p_task_id INTEGER, -- Номер задачи
-    OUT error BOOLEAN
-);
+CREATE FUNCTION dwen.new_task(
+    IN p_task_status VARCHAR(10),
+    IN p_execute_string TEXT,
+    IN p_timeout_minutes INTEGER DEFAULT 60,
+    IN p_ready_after_task INTEGER DEFAULT NULL)
+    RETURNS INTEGER AS
+$$
+DECLARE
+    v_new_task_id INTEGER;
+BEGIN
+    v_new_task_id := NEXTVAL('dwen_task_id'::REGCLASS);
 
-CREATE OR REPLACE PROCEDURE dwen.task_execute_string(
+    INSERT INTO
+        dwen.task( id,
+                   status,
+                   execute_string,
+                   timeout_minutes,
+                   ready_after_task_done)
+    VALUES
+        (v_new_task_id,
+         p_task_status,
+         p_execute_string,
+         p_timeout_minutes,
+         p_ready_after_task);
+
+    RETURN v_new_task_id;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE PROCEDURE dwen.task_execute_string(
     IN p_task_id INTEGER, -- Номер задачи
     OUT error BOOLEAN
 ) AS
 $$
 DECLARE
-    v_sql text;
+    v_sql TEXT;
 BEGIN
-    select execute_string into v_sql from dwen.task where id = p_task_id;
+    SELECT execute_string INTO v_sql FROM dwen.task WHERE id = p_task_id;
 
     EXECUTE v_sql;
 
@@ -65,56 +103,58 @@ BEGIN
                         p_event_text := '[task_execute_string]  TASK DONE',
                         p_task_id := p_task_id,
                         p_errcode := '00000');
-    error := false;
+    error := FALSE;
 EXCEPTION
     WHEN OTHERS THEN CALL dwen.log_event(p_event_type := 'ERROR',
                                          p_event_text := '[task_execute_string] ' || sqlerrm,
                                          p_task_id := p_task_id,
                                          p_errcode := sqlstate);
 
-        error := true;
+        error := TRUE;
 END;
 
 $$ LANGUAGE plpgsql;
 
 
-DROP TABLE IF EXISTS dwen.log;
 CREATE TABLE dwen.log
 (
-    event_at TIMESTAMPTZ   NOT NULL,
-    type     varchar(10) NOT NULL,
-    message  text        NOT NULL,
-    task_id  integer     NOT NULL,
-    errcode  char(5)     NULL
+    event_at TIMESTAMPTZ NOT NULL,
+    type     VARCHAR(10) NOT NULL,
+    message  TEXT        NOT NULL,
+    task_id  INTEGER     NOT NULL,
+    errcode  CHAR(5)     NULL
 );
 
 ALTER TABLE dwen.log
     ADD CONSTRAINT dwen_log_type
         CHECK ( type IN ('SYS_LOG', 'SYS_ERR', 'ERROR', 'WARNING', 'INFO', 'TRACE'));
 
-CREATE OR REPLACE PROCEDURE dwen.log_event(
-    IN p_event_type varchar(10),
-    IN p_event_text varchar(3000),
-    IN p_task_id integer,
-    IN p_errcode char(5) default '00000')
+
+CREATE PROCEDURE dwen.log_event(
+    IN p_event_type VARCHAR(10),
+    IN p_event_text VARCHAR(3000),
+    IN p_task_id INTEGER,
+    IN p_errcode CHAR(5) DEFAULT '00000')
 AS
 $$
 BEGIN
-    INSERT INTO dwen.log (event_at,
-                          type,
-                          message,
-                          task_id,
-                          errcode)
-    VALUES (CLOCK_TIMESTAMP(),
-            p_event_type,
-            p_event_text,
-            p_task_id,
-            p_errcode);
+    INSERT INTO
+        dwen.log (event_at,
+                  type,
+                  message,
+                  task_id,
+                  errcode)
+    VALUES
+        (CLOCK_TIMESTAMP(),
+         p_event_type,
+         p_event_text,
+         p_task_id,
+         p_errcode);
 END;
 $$ LANGUAGE plpgsql;
 
-DROP PROCEDURE IF EXISTS dwen.startup;
-CREATE OR REPLACE PROCEDURE dwen.startup(
+
+CREATE PROCEDURE dwen.startup(
     OUT p_suspend_engine BOOLEAN
 ) AS
 $$
@@ -146,10 +186,12 @@ BEGIN
                                     ': status changed from RUN to READY',
                                 p_task_id := v_rec.id,
                                 p_errcode := '00000');
-            UPDATE dwen.task set status = 'READY' WHERE id = v_rec.id;
+            UPDATE dwen.task SET status = 'READY' WHERE id = v_rec.id;
         END LOOP;
 
     p_suspend_engine := FALSE;
+
+
     -- EXCEPTION
 /*  Не добавляйте блок exception.
     Если произошла ошибка выполнения - она отлавливается внутри engine worker и завершает работу всего расширения.
@@ -159,25 +201,96 @@ BEGIN
     В таком случае DWEn engine worker будет запущен в режиме SUSPENDED и не будет запускать задачи в статусе READY,
     пока не будет вызвана функция dwen.dwen_resume_engine(), например так: "SELECT dwen.dwen_resume_engine()"
 */
+
 END;
+
 $$ LANGUAGE plpgsql;
 
 
-CREATE or REPLACE FUNCTION dwen.dwen_resume_engine()
-    RETURNS cstring
+CREATE PROCEDURE dwen.timer_minute(
+) AS
+$$
+BEGIN
+
+    CALL dwen.log_event(p_event_type := 'TRACE',
+                        p_event_text := 'dwen.timer_minute tick-tock',
+                        p_task_id := 0,
+                        p_errcode := '00000');
+
+EXCEPTION
+    WHEN OTHERS THEN CALL dwen.log_event(p_event_type := 'SYS_ERR',
+                                         p_event_text := 'dwen.timer_minute raised an error: ' || sqlerrm,
+                                         p_task_id := 0,
+                                         p_errcode := sqlstate);
+END;
+
+$$ LANGUAGE plpgsql;
+
+
+CREATE PROCEDURE dwen.timer_hour(
+) AS
+$$
+BEGIN
+
+    CALL dwen.log_event(p_event_type := 'TRACE',
+                        p_event_text := 'dwen.timer_hour tick-tock',
+                        p_task_id := 0,
+                        p_errcode := '00000');
+
+EXCEPTION
+    WHEN OTHERS THEN CALL dwen.log_event(p_event_type := 'SYS_ERR',
+                                         p_event_text := 'dwen.timer_hour raised an error: ' || sqlerrm,
+                                         p_task_id := 0,
+                                         p_errcode := sqlstate);
+END;
+
+$$ LANGUAGE plpgsql;
+
+CREATE PROCEDURE dwen.timer_day(
+) AS
+$$
+BEGIN
+
+    CALL dwen.log_event(p_event_type := 'TRACE',
+                        p_event_text := 'dwen.timer_day tick-tock',
+                        p_task_id := 0,
+                        p_errcode := '00000');
+
+EXCEPTION
+    WHEN OTHERS THEN CALL dwen.log_event(p_event_type := 'SYS_ERR',
+                                         p_event_text := 'dwen.timer_day raised an error: ' || sqlerrm,
+                                         p_task_id := 0,
+                                         p_errcode := sqlstate);
+END;
+
+$$ LANGUAGE plpgsql;
+
+
+CREATE FUNCTION dwen.dwen_resume_engine()
+    RETURNS CSTRING
 AS
 'MODULE_PATHNAME',
 'dwen_resume_engine'
     LANGUAGE c;
 
-CREATE or REPLACE FUNCTION dwen.dwen_terminate_task(task_id int)
-    RETURNS cstring
+CREATE FUNCTION dwen.dwen_terminate_task(task_id INT)
+    RETURNS CSTRING
 AS
 'MODULE_PATHNAME',
 'dwen_terminate_task'
     LANGUAGE c;
 
 CREATE FUNCTION dwen.dwen_status_monitor()
-    RETURNS TABLE (pid int, worker text, status text, task_status text, task_id int, minutes_to_timeout int)
-AS 'MODULE_PATHNAME', 'dwen_status_monitor'
-    LANGUAGE C VOLATILE;
+    RETURNS TABLE
+            (
+                PID                INT,
+                WORKER             TEXT,
+                STATUS             TEXT,
+                TASK_STATUS        TEXT,
+                TASK_ID            INT,
+                MINUTES_TO_TIMEOUT INT
+            )
+AS
+'MODULE_PATHNAME',
+'dwen_status_monitor'
+    LANGUAGE c VOLATILE;
