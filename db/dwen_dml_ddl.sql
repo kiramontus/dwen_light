@@ -107,19 +107,50 @@ CREATE OR REPLACE PROCEDURE dwen.log_event(
     IN p_errcode CHAR(5) DEFAULT '00000')
 AS
 $$
+DECLARE
+    v_log_level text;
+    v_write_log bool;
 BEGIN
-    INSERT INTO
-        dwen.log (event_at,
-                  type,
-                  message,
-                  task_id,
-                  errcode)
-    VALUES
-        (CLOCK_TIMESTAMP(),
-         p_event_type,
-         p_event_text,
-         p_task_id,
-         p_errcode);
+    v_write_log = TRUE;
+
+    v_log_level := current_setting('dwen.log_level');
+    IF v_log_level NOT IN ('OFF', 'SYS_ERR', 'SYS_LOG', 'ERROR', 'WARNING', 'INFO', 'TRACE') THEN
+        v_log_level = 'INFO';
+    END IF;
+
+    IF v_log_level = 'INFO'
+        AND p_event_type NOT IN ('SYS_ERR', 'SYS_LOG', 'ERROR', 'WARNING', 'INFO') THEN
+        v_write_log = FALSE;
+    ELSIF v_log_level = 'WARNING'
+        AND p_event_type NOT IN ('SYS_ERR', 'SYS_LOG', 'ERROR', 'WARNING') THEN
+        v_write_log = FALSE;
+    ELSIF v_log_level = 'ERROR'
+        AND p_event_type NOt IN ('SYS_ERR', 'SYS_LOG', 'ERROR') THEN
+        v_write_log = FALSE;
+    ELSIF v_log_level = 'SYS_LOG'
+        AND p_event_type NOT IN ('SYS_ERR', 'SYS_LOG') THEN
+        v_write_log = FALSE;
+    ELSIF v_log_level = 'SYS_ERR'
+        AND p_event_type NOT IN ('SYS_ERR') THEN
+        v_write_log = FALSE;
+    ELSIF v_log_level = 'OFF' THEN
+        v_write_log = FALSE;
+    END IF;
+
+    IF v_write_log = TRUE THEN
+        INSERT INTO
+            dwen.log (event_at,
+                      type,
+                      message,
+                      task_id,
+                      errcode)
+        VALUES
+            (CLOCK_TIMESTAMP(),
+             p_event_type,
+             p_event_text,
+             p_task_id,
+             p_errcode);
+    END IF;
 END;
 $$ LANGUAGE plpgsql;
 

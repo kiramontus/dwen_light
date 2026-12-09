@@ -75,6 +75,7 @@ typedef struct
     bool		error_log;
     bool        engine_active;
     bool        volatile engine_terminated;
+    uint8_t     log_level;
     pid_t       pid;
 }			DWEnEngineStateType;
 
@@ -87,9 +88,11 @@ extern DWEnEngineStateType * dwen_engine_state;
 #define DWEN_LOG_ERROR 3
 #define DWEN_LOG_SYS_LOG 4
 #define DWEN_LOG_SYS_ERR 5
+#define DWEN_LOG_OFF 6
 
-void		dwen_log_event(uint8_t event_type, const char *log_message, uint32_t task_id, char error_code[const 5]);
-void		dwen_suspend_engine();
-bool        dwen_engine_is_active();
+void dwen_log_event(uint8_t event_type, const char *log_message, uint32_t task_id, char error_code[const 5]);
+void dwen_suspend_engine();
+bool dwen_engine_is_active();
+void dwen_set_log_level_int_from_guc();
 
 #endif							/* //PG_DWF_DWEN_GLOBAL_H */

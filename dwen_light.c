@@ -56,6 +56,7 @@ bool dwen_guc_timer_day_active;
 
 char *dwen_database = NULL;
 char *dwen_role = NULL;
+char *dwen_guc_log_level = NULL;
 
 
 DWEnWorkers *WorkersArr;
@@ -115,6 +116,7 @@ dwen_shmem_startup(void)
     }
 
     LWLockRelease(AddinShmemInitLock);
+    dwen_set_log_level_int_from_guc();
 }
 
 /*
@@ -154,6 +156,15 @@ void _PG_init(void)
                                0,
                                NULL, NULL, NULL);
 
+    DefineCustomStringVariable("dwen.log_level",
+                               "Log level: OFF, SYS_ERR, SYS_LOG, ERROR, WARNING, INFO, TRACE.",
+                               NULL,
+                               &dwen_guc_log_level,
+                               "INFO",
+                               PGC_SIGHUP,
+                               0,
+                               NULL, NULL, NULL);
+
     DefineCustomIntVariable("dwen.max_execution_workers",
                             "Maximum active DWEn workers (parallel task executing)",
                             NULL,
@@ -161,7 +172,7 @@ void _PG_init(void)
                             1,
                             1,
                             DWEN_MAX_WORKERS,
-                            PGC_SIGHUP, //// Подумать
+                            PGC_SIGHUP, //// Подумать todo думать
                             0,
                             NULL,
                             NULL,
@@ -213,6 +224,8 @@ void _PG_init(void)
     GucShowHook show_hook
  */
     dwen_active_execution_workers_count = max_dwen_workers;
+
+
     // elog(LOG, "DWEn _PG_init>>  max_dwen_workers = %d",max_dwen_workers);
     // ereport(NOTICE,
     //         (errmsg("DWEn _PG_init>>  max_dwen_workers = %d", max_dwen_workers)));
@@ -265,38 +278,6 @@ void _PG_init(void)
     RegisterBackgroundWorker(&eng_worker);
     //EngineActive = true;
 }
-
-
-// Datum
-// get_engine_status_active(PG_FUNCTION_ARGS)
-// {
-//     bool res;
-//     // LWLockAcquire(WorkersArr->lock, LW_SHARED);
-//     // res = WorkersArr->EngineActive;
-//     // LWLockRelease(WorkersArr->lock);
-//
-//     PG_RETURN_BOOL(false);
-// }
-//
-// Datum
-// set_engine_status_active(PG_FUNCTION_ARGS)
-// {
-//     bool ns = PG_GETARG_BOOL(0);
-//
-//
-//     // LWLockAcquire(WorkersArr->lock, LW_EXCLUSIVE);
-//     // WorkersArr->EngineActive = ns;
-//     // LWLockRelease(WorkersArr->lock);
-//
-//
-//
-//     elog(LOG, "DWEN>> SET EngineActive to %s", ns ? "true" : "false"); // todo поправить логику ошибки
-//     PG_RETURN_BOOL(ns);
-//
-//     //+ Воркеры висят в статусах ошибок и когда поправиликод процедуры и вызывают эту функцию - нужно воркеры тоже поднять
-//     //+ но нужно подумать и вмонтировать в логику когда воркер был прибит извне - поменять статус будет недостаточно
-//     // добавить логику сразу в dwen_resume_engine
-// }
 
 Datum
 dwen_resume_engine(PG_FUNCTION_ARGS)

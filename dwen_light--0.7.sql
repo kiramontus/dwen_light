@@ -57,6 +57,9 @@ ALTER TABLE dwen.task
     ADD CONSTRAINT dwen_task_timeout_minutes_nn
         CHECK ( timeout_minutes >= 0 );
 
+ALTER TABLE dwen.task
+    ADD CONSTRAINT dwen_task_status
+        CHECK ( status IN ('WAIT', 'WAIT_TASK', 'READY', 'RUN', 'DONE', 'ERROR', 'TIMEOUT', 'CANCELED'));
 
 CREATE FUNCTION dwen.new_task(
     IN p_task_status VARCHAR(10),
@@ -96,17 +99,15 @@ DECLARE
     v_sql TEXT;
 BEGIN
     SELECT execute_string INTO v_sql FROM dwen.task WHERE id = p_task_id;
-
+    v_sql := REPLACE(v_sql, '#task_id#', p_task_id::TEXT);
     EXECUTE v_sql;
 
-    CALL dwen.log_event(p_event_type := 'INFO',
-                        p_event_text := '[task_execute_string]  TASK DONE',
-                        p_task_id := p_task_id,
-                        p_errcode := '00000');
     error := FALSE;
+    -- error := null;
+
 EXCEPTION
     WHEN OTHERS THEN CALL dwen.log_event(p_event_type := 'ERROR',
-                                         p_event_text := '[task_execute_string] ' || sqlerrm,
+                                         p_event_text := 'Execute string raised an error: ' || sqlerrm,
                                          p_task_id := p_task_id,
                                          p_errcode := sqlstate);
 
@@ -130,26 +131,57 @@ ALTER TABLE dwen.log
         CHECK ( type IN ('SYS_LOG', 'SYS_ERR', 'ERROR', 'WARNING', 'INFO', 'TRACE'));
 
 
-CREATE PROCEDURE dwen.log_event(
+CREATE OR REPLACE PROCEDURE dwen.log_event(
     IN p_event_type VARCHAR(10),
     IN p_event_text VARCHAR(3000),
     IN p_task_id INTEGER,
     IN p_errcode CHAR(5) DEFAULT '00000')
 AS
 $$
+DECLARE
+    v_log_level text;
+    v_write_log bool;
 BEGIN
-    INSERT INTO
-        dwen.log (event_at,
-                  type,
-                  message,
-                  task_id,
-                  errcode)
-    VALUES
-        (CLOCK_TIMESTAMP(),
-         p_event_type,
-         p_event_text,
-         p_task_id,
-         p_errcode);
+    v_write_log = TRUE;
+
+    v_log_level := current_setting('dwen.log_level');
+    IF v_log_level NOT IN ('OFF', 'SYS_ERR', 'SYS_LOG', 'ERROR', 'WARNING', 'INFO', 'TRACE') THEN
+        v_log_level = 'INFO';
+    END IF;
+
+    IF v_log_level = 'INFO'
+        AND p_event_type NOT IN ('SYS_ERR', 'SYS_LOG', 'ERROR', 'WARNING', 'INFO') THEN
+        v_write_log = FALSE;
+    ELSIF v_log_level = 'WARNING'
+        AND p_event_type NOT IN ('SYS_ERR', 'SYS_LOG', 'ERROR', 'WARNING') THEN
+        v_write_log = FALSE;
+    ELSIF v_log_level = 'ERROR'
+        AND p_event_type NOt IN ('SYS_ERR', 'SYS_LOG', 'ERROR') THEN
+        v_write_log = FALSE;
+    ELSIF v_log_level = 'SYS_LOG'
+        AND p_event_type NOT IN ('SYS_ERR', 'SYS_LOG') THEN
+        v_write_log = FALSE;
+    ELSIF v_log_level = 'SYS_ERR'
+        AND p_event_type NOT IN ('SYS_ERR') THEN
+        v_write_log = FALSE;
+    ELSIF v_log_level = 'OFF' THEN
+        v_write_log = FALSE;
+    END IF;
+
+    IF v_write_log = TRUE THEN
+        INSERT INTO
+            dwen.log (event_at,
+                      type,
+                      message,
+                      task_id,
+                      errcode)
+        VALUES
+            (CLOCK_TIMESTAMP(),
+             p_event_type,
+             p_event_text,
+             p_task_id,
+             p_errcode);
+    END IF;
 END;
 $$ LANGUAGE plpgsql;
 

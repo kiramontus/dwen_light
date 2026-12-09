@@ -48,7 +48,6 @@ static StringInfoData query;
 static volatile sig_atomic_t dwen_worker_engine_sigterm;
 static StringInfoData log_message;
 
-
 static void set_task_status(uint32_t task_id, uint8_t task_status);
 static void launch_executor_worker(int index);
 static bool dwen_startup_active();
@@ -218,6 +217,8 @@ void dwen_worker_engine(Datum main_arg)
                 // Изменить количество потоков "на лету" без перезапуска сервера вполне возможно
                 // Может понадобиться для экспериментов под нагрузкой без необходимости перезапуска
                 // Реализовать отдельной фичей
+                //  Обновляем значение INT-переменной со уровнем лога
+                dwen_set_log_level_int_from_guc();
             }
 
             // Проверяем таймер и если минута сменилась - выставляем флаг щелчка таймеров в исполниетных потоках
