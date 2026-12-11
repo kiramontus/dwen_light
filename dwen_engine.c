@@ -220,6 +220,57 @@ void dwen_worker_engine(Datum main_arg)
                 //  Обновляем значение INT-переменной со уровнем лога
                 dwen_set_log_level_int_from_guc();
             }
+            bool suspend_flag;
+            bool resume_flag;
+            bool engine_active;
+
+            // Управление режимом работы управляющего потока
+            suspend_flag = false;
+            resume_flag = false;
+
+            LWLockAcquire(dwen_engine_state->lock, LW_EXCLUSIVE);
+
+            if (dwen_engine_state->engine_active // Движок активен
+                && dwen_engine_state->suspend_engine_flag) // Поставлен флаг приостановки
+            {
+                dwen_engine_state->engine_active = false; // Приостанавливаем движое
+                dwen_engine_state->suspend_engine_flag = false; // Сбрасываем флаг
+                suspend_flag = true;
+            }
+
+            if (!dwen_engine_state->engine_active // Движок приостановлен
+                && dwen_engine_state->resume_engine_flag) // Поставлен флаг возобновления
+            {
+                dwen_engine_state->engine_active = true;
+                dwen_engine_state->engine_terminated = false;
+                dwen_engine_state->error_log = false;
+                dwen_engine_state->error_task = false;
+                dwen_engine_state->error_update_status = false;
+                dwen_engine_state->resume_engine_flag = false; // Сбрасываем флаг
+                resume_flag = true;
+            }
+            engine_active = dwen_engine_state->engine_active;
+
+            LWLockRelease(dwen_engine_state->lock);
+
+            if (resume_flag)
+            {
+                ereport(WARNING,
+                        errmsg("DWEn.ew>> Execution worker resumed manually")
+                        );
+                // resetStringInfo(&log_message);
+                // appendStringInfo(&log_message, "Execution worker [%02d] got SIGTERM. Task status returned to READY", w_ind);
+                dwen_log_event(DWEN_LOG_SYS_LOG, "Execution worker resumed manually", 0,"00000"); /// 000000 ???
+            }
+            else if (suspend_flag)
+            {
+                ereport(WARNING,
+                        errmsg("DWEn.ew>> Execution worker suspended manually")
+                        );
+                // resetStringInfo(&log_message);
+                // appendStringInfo(&log_message, "Execution worker [%02d] got SIGTERM. Task status returned to READY", w_ind);
+                dwen_log_event(DWEN_LOG_SYS_LOG, "Execution worker suspended manually", 0,"00000"); /// 000000 ???
+            }
 
             // Проверяем таймер и если минута сменилась - выставляем флаг щелчка таймеров в исполниетных потоках
             now = time(NULL);
@@ -239,20 +290,22 @@ void dwen_worker_engine(Datum main_arg)
 
             LWLockRelease(dwen_engine_state->lock);
 
-            // Запускаем тикающие процедуры
-            if (dwen_engine_state->timer_minute_tick == true
-                && dwen_guc_timer_minute_active == true) // щелкнул минутный таймер
-                execute_timer_procedure(DWEN_TIMER_PROC_MINUTE);
+            if (engine_active)
+            {
+                // Запускаем тикающие процедуры
+                if (dwen_engine_state->timer_minute_tick == true
+                    && dwen_guc_timer_minute_active == true) // щелкнул минутный таймер
+                        execute_timer_procedure(DWEN_TIMER_PROC_MINUTE);
 
-            if (dwen_engine_state->timer_hour_tick == true
-                && dwen_guc_timer_hour_active == true) // щелкнул часовой таймер
-                execute_timer_procedure(DWEN_TIMER_PROC_HOUR);
+                if (dwen_engine_state->timer_hour_tick == true
+                    && dwen_guc_timer_hour_active == true) // щелкнул часовой таймер
+                        execute_timer_procedure(DWEN_TIMER_PROC_HOUR);
 
-            if (dwen_engine_state->timer_hour_tick == true
-                && dwen_engine_state->timer_hour_previous == 0
-                && dwen_guc_timer_day_active == true) // щелкнул часовой таймер и перешли через 00:00
-                    execute_timer_procedure(DWEN_TIMER_PROC_DAY);
-
+                if (dwen_engine_state->timer_hour_tick == true
+                    && dwen_engine_state->timer_hour_previous == 0
+                    && dwen_guc_timer_day_active == true) // щелкнул часовой таймер и перешли через 00:00
+                        execute_timer_procedure(DWEN_TIMER_PROC_DAY);
+            }
             // Для будущей версии: Вызов процедуры обновления условий запуска по времени будет выполняться отсюда
 
             // Сбрасываю флаг наличия задач в очереди
@@ -400,7 +453,7 @@ void dwen_worker_engine(Datum main_arg)
                 }
                 else if (worker_status == DWEN_WORKER_STATUS_ERROR_DBO) ////
                 {
-                    dwen_suspend_engine(); ////
+                    dwen_int_suspend_engine(); ////
 
                     set_task_status(worker_task_id,DWEN_TASK_STATUS_READY);
                     dwen_log_event(DWEN_LOG_WARNING, "Task canceled: status reverted to READY", worker_task_id,"00000"); //// 00000 ???
@@ -604,7 +657,7 @@ bool assign_next_task_to_worker(int worker_index)
             {
                 AbortCurrentTransaction();
                 debug_query_string = query_get_next_task_id;
-                dwen_suspend_engine();
+                dwen_int_suspend_engine();
                 if (is_error_spi)
                 {
                     ereport(LOG,
@@ -659,7 +712,7 @@ bool assign_next_task_to_worker(int worker_index)
             dwen_log_event(DWEN_LOG_SYS_ERR, "Engine worker suspended", 0,"00000"); /// 000000 ???
             FreeErrorData(error_data);
 
-            //dwen_suspend_engine();
+            //dwen_int_suspend_engine();
             LWLockAcquire(dwen_engine_state->lock, LW_EXCLUSIVE);
             dwen_engine_state->error_task = true;
             dwen_engine_state->engine_active = false;

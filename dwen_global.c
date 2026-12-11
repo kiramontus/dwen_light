@@ -102,7 +102,7 @@ dwen_log_event(uint8_t event_type, const char *log_message, uint32_t task_id, ch
                 ret = SPI_exec(query.data, 0);
                 if (ret < 0)
                 {
-                    dwen_suspend_engine();
+                    dwen_int_suspend_engine();
                     ereport(LOG,
                             errmsg("DWEn.log>> ERROR SPI: SPI_execute return %d. Engine worker has been suspended.", ret)
                         );
@@ -127,7 +127,7 @@ dwen_log_event(uint8_t event_type, const char *log_message, uint32_t task_id, ch
 
                 MemoryContextSwitchTo(extra_memory_context_log);
 
-                //dwen_suspend_engine();
+                //dwen_int_suspend_engine();
                 LWLockAcquire(dwen_engine_state->lock, LW_EXCLUSIVE);
                 dwen_engine_state->error_log = true;
                 engine_active_cur = dwen_engine_state->engine_active;
@@ -172,7 +172,7 @@ dwen_log_event(uint8_t event_type, const char *log_message, uint32_t task_id, ch
 }
 
 void
-dwen_suspend_engine()
+dwen_int_suspend_engine()
 {
 	// LWLockAcquire(WorkersArr->lock, LW_EXCLUSIVE);
 	// WorkersArr->EngineActive = false;
@@ -181,7 +181,7 @@ dwen_suspend_engine()
     LWLockAcquire(dwen_engine_state->lock, LW_EXCLUSIVE);
     dwen_engine_state->engine_active = false;;
     LWLockRelease(dwen_engine_state->lock);
-    //elog(LOG, "DWEn ENG >>> dwen_suspend_engine CALL");
+    //elog(LOG, "DWEn ENG >>> dwen_int_suspend_engine CALL");
 }
 
 bool

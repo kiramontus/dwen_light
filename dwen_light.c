@@ -44,8 +44,8 @@ PG_MODULE_MAGIC;
 // PG_FUNCTION_INFO_V1(get_engine_status_active);
 // PG_FUNCTION_INFO_V1(set_engine_status_active);
 PG_FUNCTION_INFO_V1(dwen_resume_engine);
+PG_FUNCTION_INFO_V1(dwen_suspend_engine);
 PG_FUNCTION_INFO_V1(dwen_terminate_task);
-
 
 
 int	max_dwen_workers = 1;
@@ -113,6 +113,8 @@ dwen_shmem_startup(void)
         dwen_engine_state->error_log = false;
         dwen_engine_state->error_task = false;
         dwen_engine_state->engine_active = false;
+        dwen_engine_state->suspend_engine_flag = false;
+        dwen_engine_state->resume_engine_flag = false;
     }
 
     LWLockRelease(AddinShmemInitLock);
@@ -280,29 +282,49 @@ void _PG_init(void)
 }
 
 Datum
+dwen_suspend_engine(PG_FUNCTION_ARGS)
+{
+    bool cur_ea;
+    LWLockAcquire(dwen_engine_state->lock, LW_EXCLUSIVE);
+    cur_ea = dwen_engine_state->engine_active;
+    if (cur_ea)
+        dwen_engine_state->suspend_engine_flag = true;
+    LWLockRelease(dwen_engine_state->lock);
+    ///// Переделать на флаг, который обрабатывается воркером и нормально логируется, т.к. отсюда логирование не работает
+    if (cur_ea) // Был активен
+    {
+        elog(LOG, "DWEN.ew>> Engine worker suspended");
+        PG_RETURN_CSTRING("Engine worker suspended.");
+    } // Уже приостановлен
+    else
+    {
+        PG_RETURN_CSTRING("Engine worker already suspended.");
+    }
+
+}
+
+Datum
 dwen_resume_engine(PG_FUNCTION_ARGS)
 {
     ProcNumber	pn;
-    // LWLockAcquire(WorkersArr->lock, LW_EXCLUSIVE);
-    // WorkersArr->EngineActive = true;
-    // LWLockRelease(WorkersArr->lock);
- // todo Проверкка что воркер не активен
+    bool cur_ea;
+    ///// Переделать на флаг, который обрабатывается воркером и нормально логируется, т.к. отсюда логирование не работает
     // todo Записать в dwen.log что была команда возобновить
     LWLockAcquire(dwen_engine_state->lock, LW_EXCLUSIVE);
-    dwen_engine_state->engine_active = true;
-    dwen_engine_state->engine_terminated = false;
-    dwen_engine_state->error_log = false;
-    dwen_engine_state->error_task = false;
-    dwen_engine_state->error_update_status = false;
+    cur_ea = dwen_engine_state->engine_active;
+    if (!cur_ea)
+        dwen_engine_state->resume_engine_flag = true;
     LWLockRelease(dwen_engine_state->lock);
 
-    // LWLockAcquire(WorkersArr->lock, LW_SHARED);
-    // pn = WorkersArr->EngineProcNumber;
-    // LWLockRelease(WorkersArr->lock);
+    if (cur_ea) // Уже активен
+    {
+        PG_RETURN_CSTRING("Engine already active");
+    }
+    else
+    {
+        PG_RETURN_CSTRING("Engine worker resumed, errors cleared");
 
-    elog(LOG, "DWEN.ew>> Engine worker resumed");
-    //SetLatch(&GetPGProcByNumber(pn)->procLatch);
-    PG_RETURN_CSTRING("Engine worker resumed.");
+    }
 }
 
 Datum

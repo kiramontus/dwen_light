@@ -133,7 +133,7 @@ ALTER TABLE dwen.log
 
 CREATE OR REPLACE PROCEDURE dwen.log_event(
     IN p_event_type VARCHAR(10),
-    IN p_event_text VARCHAR(3000),
+    IN p_event_text TEXT,
     IN p_task_id INTEGER,
     IN p_errcode CHAR(5) DEFAULT '00000')
 AS
@@ -297,6 +297,12 @@ END;
 
 $$ LANGUAGE plpgsql;
 
+CREATE FUNCTION dwen.dwen_suspend_engine()
+    RETURNS CSTRING
+AS
+'MODULE_PATHNAME',
+'dwen_suspend_engine'
+    LANGUAGE c;
 
 CREATE FUNCTION dwen.dwen_resume_engine()
     RETURNS CSTRING
